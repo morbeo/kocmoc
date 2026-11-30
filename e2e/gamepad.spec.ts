@@ -58,12 +58,12 @@ test('gamepad flies the ship and drives the menus', async ({ page }) => {
   await tap(page, 1);
   await expect(tracks).toBeHidden();
 
-  // Start, D-pad down to a venue, A picks it
+  // Start, D-pad down past the record/edit buttons to a venue, A picks it
   await tap(page, 9);
   await expect(tracks).toBeVisible();
-  await tap(page, 13);
-  await tap(page, 13);
-  await expect(page.locator('#tracks .venue:focus')).toHaveCount(1);
+  const venue = page.locator('#tracks .venue:focus');
+  for (let i = 0; i < 6 && !(await venue.count()); i++) await tap(page, 13);
+  await expect(venue).toHaveCount(1);
   await page.screenshot({ path: 'test-results/pad-01-tracks.png' });
   await tap(page, 0);
   // building the new venue is slow on software GL
