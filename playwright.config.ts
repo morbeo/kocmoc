@@ -8,6 +8,8 @@ const ci = !!process.env.CI;
 
 export default defineConfig({
   testDir: 'e2e',
+  // shard by test, not by file: smoke.spec.ts alone holds 8 of 20 tests and left shard 3/4 empty
+  fullyParallel: true,
   outputDir: 'test-results',
   // software GL in headless runs is slow; the scene is heavier since M3
   timeout: ci ? 180_000 : 90_000,

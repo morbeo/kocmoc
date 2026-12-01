@@ -121,15 +121,15 @@ test('controls panel: rebind a key, invert pitch, reset', async ({ page }) => {
   const panel = page.locator('.ctl-panel');
   await expect(panel).toBeVisible();
 
-  // rebind thrust to I; the key being bound must not reach the game
+  // rebind thrust to O (I is the editor's insert point); the key being bound must not reach the game
   const thrust = panel.locator('tr[data-action=forward] .key').first();
   await thrust.click();
   await expect(thrust).toHaveText('press a key…');
-  await page.keyboard.press('KeyI');
-  await expect(thrust).toHaveText('I');
+  await page.keyboard.press('KeyO');
+  await expect(thrust).toHaveText('O');
   // binding a key another action uses flags the clash
   await panel.locator('tr[data-action=back] .key').nth(1).click();
-  await page.keyboard.press('KeyI');
+  await page.keyboard.press('KeyO');
   await expect(thrust).toHaveClass(/conflict/);
   await panel.locator('tr[data-action=back] .key').nth(1).click();
   await page.keyboard.press('Backspace');
@@ -140,15 +140,15 @@ test('controls panel: rebind a key, invert pitch, reset', async ({ page }) => {
   await page.keyboard.press('Escape');
   await expect(panel).toBeHidden();
 
-  await page.keyboard.down('KeyI');
+  await page.keyboard.down('KeyO');
   await expect.poll(async () => Number(await page.locator('#hud .speed').textContent()), { timeout: 15000 }).toBeGreaterThan(10);
-  await page.keyboard.up('KeyI');
+  await page.keyboard.up('KeyO');
 
   // survives reload, then reset all restores defaults
   await page.waitForTimeout(400);
   await page.reload();
   await page.locator('#controls-btn').click();
-  await expect(thrust).toHaveText('I');
+  await expect(thrust).toHaveText('O');
   await expect(panel.getByLabel('Invert pitch (touchpad / mouse Y)')).toBeChecked();
   await panel.getByRole('button', { name: 'Reset all' }).click();
   await expect(thrust).toHaveText('W');
