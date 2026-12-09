@@ -9,10 +9,10 @@ test('race routes: fork sign, a shortcut flown by the autopilot, branches on the
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
 
-  // seed 1's shortcut leaves the loop at about 26% of the lap: start a little before it, autopilot on
+  // seed 1's shortcut (a climb) leaves the loop at about 42% of the lap: start a little before it, autopilot on
   await page.goto('/');
   await page.evaluate(() => {
-    localStorage.setItem('kocmoc.layers', JSON.stringify({ user: { 'race.spawn.t': 0.245, 'race.spawn.speed': 100, 'bot.enabled': true, 'bot.route': 'shortcut' } }));
+    localStorage.setItem('kocmoc.layers', JSON.stringify({ user: { 'race.spawn.t': 0.4, 'race.spawn.speed': 100, 'bot.enabled': true, 'bot.route': 'shortcut' } }));
   });
   await page.reload();
   const route = page.locator('#race-hud .route');

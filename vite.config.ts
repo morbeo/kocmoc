@@ -18,7 +18,7 @@ export default defineConfig({
       exclude: ['src/**/*.test.ts'],
       reporter: ['text-summary', 'json-summary', 'html'],
       // a floor just under today's numbers, so coverage can't drop unnoticed; raise it as tests land
-      thresholds: { lines: 66.5, statements: 66.5, branches: 64.5, functions: 62 },
+      thresholds: { lines: 67.5, statements: 67.5, branches: 66, functions: 62.5 },
     },
   },
 });
