@@ -83,9 +83,12 @@ export function fovKick(speed: number, maxSpeed: number, boost: number, p: { spe
   return p.speed * f + p.boost * clamp(boost, 0, 1);
 }
 
-/** Visual bank angle (rad) for a yaw rate: roll into the turn, clamped. */
+/**
+ * Visual bank angle (rad) about the model's +Z for a body-frame yaw rate: roll into the turn, clamped.
+ * Yawing right is a negative rate about +Y, and rolling right is a negative angle about +Z, so the signs match.
+ */
 export function bankAngle(yawRate: number, gain: number, max: number): number {
-  return clamp(-yawRate * gain, -max, max);
+  return clamp(yawRate * gain, -max, max);
 }
 
 /** Fixed-size particle pool (positions, velocities, remaining life). */
