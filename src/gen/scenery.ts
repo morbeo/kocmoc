@@ -325,11 +325,14 @@ export function generateScenery(track: Track, p: SceneryParams): Scenery {
     min.min(q);
     max.max(q);
   }
+  // a branch's tube can be wider than the loop's (a chamber): count how far it reaches past R
+  const _q = new Vector3();
   for (const b of track.branches ?? [])
-    for (const q of b.pos) {
-      min.min(q);
-      max.max(q);
-    }
+    b.pos.forEach((q, i) => {
+      const over = Math.max(0, b.rad[i] - R);
+      min.min(_q.copy(q).subScalar(over));
+      max.max(_q.copy(q).addScalar(over));
+    });
   const centre = min.clone().add(max).multiplyScalar(0.5);
   const extent = Math.max(max.x - min.x, max.z - min.z) / 2;
   const floorY = p.ground === 'floor' || p.ground === 'both' ? min.y - R - p.gap : null;

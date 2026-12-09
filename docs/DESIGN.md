@@ -283,6 +283,14 @@ finish with positions. AI racers stay out of scope; ghosts are the rivals.
   round). Glowing sign ring per marked route, HUD label for the fork ahead and the route you're on,
   branches on the minimap (hidden ones once found). `bot.route` / `race.rival.botRoute`: main,
   shortcut, long, random. Not done: funnels at the mouths, a split-route arrow, see-through sections.
+  Branch styles (each fork draws one, preferring styles its track doesn't have yet): lane (beside
+  the loop, the original look), climb / dive (well above or below), wide (far out to one side),
+  cross (swings over or under the loop and rejoins from the other side), corkscrew (a full turn
+  around it), weave (S-bends); any but the pit lane may also get a neck (tube narrows mid-way) or a
+  chamber (it swells). Styled branches follow a smoothed loop (window grows with the bulge) so a far
+  offset doesn't fold on a tight bend or a quick roll, and ask for a longer span (`spanFor`) the
+  further out, the more twist and the more weave they have. The same fit checks and autopilot bands
+  apply, so they stay fair. Track files keep the shape as `twist`, `weave`/`waves`, `pinch`, `smooth`.
 - **M7c, alien venues (built)**: fifteen race tracks on other worlds (five underground, enclosed like Descent's mines), picked from the track list (`T`,
   `src/ui/tracks.ts`); each is a scenario `scenarios/venue-*.json` with a `title`. They are built from:
   - layouts (`gen.race.shape`, `src/gen/track.ts`): the wobbly loop, a figure eight whose lobes pass
