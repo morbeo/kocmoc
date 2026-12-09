@@ -1,4 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import { Quaternion, Vector3 } from 'three';
+import { newShip, noControls, stepShip } from '../sim/ship';
+import { referenceShip } from '../sim/forks';
 import { Particles, TimeWarp, Trauma, bankAngle, fovKick, shakeNoise, springStep } from './core';
 
 describe('Trauma', () => {
@@ -89,9 +92,26 @@ describe('fovKick', () => {
 });
 
 describe('bankAngle', () => {
-  it('rolls into the turn and clamps', () => {
-    expect(bankAngle(1, 0.3, 1)).toBeCloseTo(-0.3);
-    expect(bankAngle(-10, 0.3, 0.5)).toBeCloseTo(0.5);
+  it('scales with the yaw rate and clamps', () => {
+    expect(bankAngle(1, 0.3, 1)).toBeCloseTo(0.3);
+    expect(bankAngle(-10, 0.3, 0.5)).toBeCloseTo(-0.5);
+    expect(bankAngle(10, 0.3, 0.5)).toBeCloseTo(0.5);
+  });
+
+  // where the model's right wingtip (+X) ends up after yawing with `yaw` input and banking
+  const wingtipAfterYaw = (yaw: number) => {
+    const s = newShip();
+    for (let i = 0; i < 30; i++) stepShip(s, { ...noControls(), yaw }, referenceShip, 1 / 60);
+    const roll = new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), bankAngle(s.angVel.y, 0.35, 0.7));
+    return new Vector3(1, 0, 0).applyQuaternion(roll);
+  };
+
+  it('dips the right wing when yawing right', () => {
+    expect(wingtipAfterYaw(1).y).toBeLessThan(-0.05);
+  });
+
+  it('dips the left wing (raises the right) when yawing left', () => {
+    expect(wingtipAfterYaw(-1).y).toBeGreaterThan(0.05);
   });
 });
 
