@@ -70,7 +70,7 @@ let panel: El;
 let help: El;
 let gizmo: TransformControls;
 let pivot: THREE.Object3D;
-type Hook = { point(i: number): number[] | null; screen(i: number): { x: number; y: number } | null; line(i: number): { x: number; y: number } | null; samples(): number; view(): { fwd: number[]; up: number[]; target: number[] } };
+type Hook = { point(i: number): number[] | null; screen(i: number): { x: number; y: number } | null; line(i: number): { x: number; y: number } | null; samples(): number; view(): { fwd: number[]; up: number[]; target: number[] }; arrow(axis: 'x' | 'y' | 'z', px: number): { from: { x: number; y: number }; dir: { x: number; y: number } } };
 let hook: Hook;
 
 beforeAll(() => {
@@ -889,5 +889,122 @@ describe('recording from the fly cam', () => {
     camera.fov = 33;
     editor.frame(1 / 60);
     expect(camera.fov).toBe(33);
+  });
+});
+
+describe('gaps', () => {
+  /** Where a world point lands on the canvas, as the dev hook puts it. */
+  const onScreen = (p: THREE.Vector3) => {
+    const v = p.clone().project(camera);
+    return { x: ((v.x + 1) / 2) * W, y: ((1 - v.y) / 2) * H };
+  };
+
+  it('fly cam: clicks pick points, and a double click takes the line within 8 px of where it is 300 m away', () => {
+    editor.open(LOOP);
+    press({ cam: 'fly' });
+    const n = hook.samples();
+    // 300 m above the stretch after point 0, looking straight down
+    const base = new THREE.Vector3(...current().points[0].p).lerp(new THREE.Vector3(...current().points[1].p), 0.25);
+    camera.position.copy(base).add(new THREE.Vector3(0, 300, 0));
+    camera.quaternion.setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+    editor.frame(0);
+    // the renderer would have updated the camera's matrices by now
+    camera.updateMatrixWorld();
+    clickPoint(0);
+    expect(selText()).toBe('Point 1 of 8');
+    // the line's sample nearest the middle of the view, and the way across it on screen
+    let best = 0;
+    let bestD = Infinity;
+    for (let k = 0; k < n; k++) {
+      const q = hook.line(k)!;
+      const d = Math.hypot(q.x - W / 2, q.y - H / 2);
+      if (d < bestD) [best, bestD] = [k, d];
+    }
+    const c = hook.line(best)!;
+    const e = hook.line(best + 1)!;
+    const len = Math.hypot(e.x - c.x, e.y - c.y);
+    const across = { x: -(e.y - c.y) / len, y: (e.x - c.x) / len };
+    // the line here is ~300 m away (it climbs a little between points)
+    canvas.fire('dblclick', ptr(c.x + across.x * 14, c.y + across.y * 14));
+    expect(current().points).toHaveLength(8);
+    canvas.fire('dblclick', ptr(c.x + across.x * 5, c.y + across.y * 5));
+    expect(current().points).toHaveLength(9);
+    expect(selText()).toBe('Point 2 of 9');
+  });
+
+  it('dev hook: arrow() gives a spot along each gizmo arrow, and its direction on screen', () => {
+    editor.open(LOOP);
+    clickPoint(2);
+    const p = new THREE.Vector3(...current().points[2].p);
+    const c = onScreen(p);
+    for (const axis of ['x', 'y', 'z'] as const) {
+      const a = hook.arrow(axis, 40);
+      expect(Math.hypot(a.dir.x, a.dir.y)).toBeCloseTo(1, 6);
+      expect(a.from.x).toBeCloseTo(c.x + a.dir.x * 40, 3);
+      expect(a.from.y).toBeCloseTo(c.y + a.dir.y * 40, 3);
+      const step = new THREE.Vector3(axis === 'x' ? 1 : 0, axis === 'y' ? 1 : 0, axis === 'z' ? 1 : 0);
+      const e = onScreen(p.clone().add(step));
+      const l = Math.hypot(e.x - c.x, e.y - c.y);
+      expect((e.x - c.x) / l).toBeCloseTo(a.dir.x, 3);
+      expect((e.y - c.y) / l).toBeCloseTo(a.dir.y, 3);
+    }
+  });
+
+  it('the gizmo moving without a grab, and a double click while closed, change nothing', () => {
+    editor.open(LOOP);
+    clickPoint(0);
+    const text = trackText.value;
+    pivot.position.x += 100;
+    gizmo.dispatchEvent({ type: 'objectChange' } as never);
+    editor.frame(1 / 60);
+    expect(hook.point(0)).toEqual(current().points[0].p);
+    expect(trackText.value).toBe(text);
+    const s = hook.line(Math.round(hook.samples() * 0.31))!;
+    editor.close();
+    canvas.fire('dblclick', ptr(s.x, s.y));
+    expect(trackText.value).toBe(text);
+  });
+
+  // The flat cams set a long lens; close puts near and far back but not the field of view (the game
+  // camera rig sets it again each frame). Marked as failing until close restores it.
+  it.fails('closing puts the field of view back', () => {
+    camera.fov = 50;
+    camera.updateProjectionMatrix();
+    editor.open(LOOP);
+    press({ cam: 'top' });
+    editor.frame(1 / 60);
+    expect(camera.fov).toBeLessThan(10);
+    editor.close();
+    expect(camera.fov).toBe(50);
+  });
+
+  it('before the first open, events and calls do nothing', () => {
+    const scene2 = new THREE.Scene();
+    const canvas2 = { ...canvas, ...fakeTarget() };
+    const cam2 = new THREE.PerspectiveCamera(70, W / H, 0.5, 20000);
+    const host2 = { ...host, scene: scene2, camera: cam2, canvas: canvas2 as unknown as HTMLCanvasElement, respawn: vi.fn(), record: vi.fn() } satisfies EditorHost;
+    const keep = (window as unknown as { __editor: Hook }).__editor;
+    const at = created.length;
+    const ed = createEditor(host2);
+    (window as unknown as { __editor: Hook }).__editor = keep;
+    const [panel2] = created.slice(at);
+    const root = scene2.children.find((c) => (c as { isTransformControlsRoot?: boolean }).isTransformControlsRoot) as unknown as { controls: TransformControls };
+    const text = trackText.value;
+    root.controls.dispatchEvent({ type: 'mouseDown' } as never);
+    root.controls.dispatchEvent({ type: 'objectChange' } as never);
+    root.controls.dispatchEvent({ type: 'mouseUp' } as never);
+    panel2.fire('change', { target: { dataset: { f: 'title' }, value: 'x' } });
+    panel2.fire('click', { target: { closest: () => ({ dataset: { problem: '0' }, blur: vi.fn() }) } });
+    canvas2.fire('dblclick', ptr(10, 10));
+    canvas2.fire('pointerdown', ptr(10, 10));
+    canvas2.fire('pointerup', ptr(10, 10));
+    canvas2.fire('wheel', { deltaY: 100 });
+    ed.act('frame');
+    ed.resume();
+    ed.frame(1 / 60);
+    expect(trackText.value).toBe(text);
+    expect(panel2.innerHTML).toBe('');
+    expect(cam2.position.toArray()).toEqual([0, 0, 0]);
+    expect(host2.respawn).not.toHaveBeenCalled();
   });
 });
