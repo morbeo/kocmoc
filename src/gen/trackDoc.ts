@@ -36,6 +36,15 @@ export interface DocBranch {
   amp: number;
   /** its own tube radius, m (default its kind's share of the track's) */
   radius?: number;
+  /** turn of the bulge direction from fork to merge, rad (pi crosses over the loop) */
+  twist?: number;
+  /** S-bend swing, m, and how many waves */
+  weave?: number;
+  waves?: number;
+  /** middle tube radius as a share of its own (neck below 1, chamber above) */
+  pinch?: number;
+  /** how much it irons out the loop's bends (0 follows the loop exactly, 1 smooths over about its bulge) */
+  smooth?: number;
 }
 
 export interface DocSection {
@@ -204,6 +213,17 @@ export function parseTrackDoc(raw: unknown): TrackDoc | undefined {
     const b: DocBranch = { kind, from: sp[0], to: sp[1], theta: r3(theta), amp: r1(amp) };
     const rad = num(o.radius, 3, 1000);
     if (rad !== undefined) b.radius = r1(rad);
+    const twist = num(o.twist, -4 * Math.PI, 4 * Math.PI);
+    if (twist) b.twist = r3(twist);
+    const weave = num(o.weave, 0, LIMITS.coord);
+    if (weave) {
+      b.weave = r1(weave);
+      b.waves = Math.round(num(o.waves, 1, 8) ?? 1);
+    }
+    const pinch = num(o.pinch, 0.3, 3);
+    if (pinch !== undefined && pinch !== 1) b.pinch = r3(pinch);
+    const smooth = num(o.smooth, 0, 4);
+    if (smooth) b.smooth = r3(smooth);
     return b;
   });
   const sections = list(r.sections, (o) => {
@@ -308,7 +328,7 @@ export function compileTrack(doc: TrackDoc): CompiledTrack {
   const at = (a: Anchor) => anchorS(a, n, L, doc.closed);
   const branches: Branch[] = (doc.branches ?? []).map((d) => {
     const s0 = at(d.from);
-    const b = branchOpenings(base, branchFrom(d.kind, base, s0, at(d.to) - s0, d.theta, d.amp, d.radius));
+    const b = branchOpenings(base, branchFrom(d.kind, base, s0, at(d.to) - s0, d.theta, d.amp, d.radius, { twist: d.twist ?? 0, weave: d.weave ?? 0, waves: d.waves ?? 1, pinch: d.pinch ?? 1, smooth: d.smooth ?? 0 }));
     b.save = estimateSave(base, b);
     return b;
   });
@@ -357,7 +377,15 @@ export function bakeTrack(input: BakeInput): TrackDoc {
     checkpoints: src.checkpoints,
     twist: src.twist,
     points: src.points.map((p, i) => ({ p: [p.x, p.y, p.z], roll: src.rolls[i], r: src.radii?.[i] })),
-    branches: (t.branches ?? []).map((b) => ({ kind: b.kind, from: anc(b.s0), to: anc(b.s1), theta: b.theta, amp: b.amp, radius: b.radius })),
+    branches: (t.branches ?? []).map((b) => {
+      const d: DocBranch = { kind: b.kind, from: anc(b.s0), to: anc(b.s1), theta: b.theta, amp: b.amp, radius: b.radius };
+      const sh = b.shape;
+      if (sh.twist) d.twist = sh.twist;
+      if (sh.weave) [d.weave, d.waves] = [sh.weave, sh.waves];
+      if (sh.pinch !== 1) d.pinch = sh.pinch;
+      if (sh.smooth) d.smooth = sh.smooth;
+      return d;
+    }),
     sections: (t.sections ?? []).map((x) => ({ kind: x.kind, from: anc(x.s0), to: anc(x.s1), ramp: x.ramp, seed: x.seed, roll: x.roll })),
     hazards: (input.hazards ?? []).map((p) => ({ kind: p.kind, at: anc(p.s), thickness: p.thickness, shape: p.shape })),
     pads: (input.pads ?? []).map((p) => ({ kind: p.kind, from: anc(p.s0), to: anc(p.s1), theta: p.theta, half: p.half, depth: p.depth, w: p.w })),

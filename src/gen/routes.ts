@@ -9,6 +9,32 @@ import { nearestOnTrack, radiusAt, radiusAtS, rotateAbout, transportFrame, type 
 export const ROUTE_KINDS = ['shortcut', 'long', 'split', 'hidden', 'pit'] as const;
 export type RouteKind = (typeof ROUTE_KINDS)[number];
 
+/**
+ * How a branch runs beside the loop: `lane` alongside it; `climb`/`dive` well above or below it;
+ * `wide` far out to one side; `cross` over or under the loop to rejoin from the other side;
+ * `corkscrew` a full turn around it; `weave` in S-bends.
+ */
+export const BRANCH_STYLES = ['lane', 'climb', 'dive', 'wide', 'cross', 'corkscrew', 'weave'] as const;
+export type BranchStyle = (typeof BRANCH_STYLES)[number];
+
+/** The shape of a branch beyond which way and how far it bulges. All default to a plain lane. */
+export interface BranchShape {
+  /** turn of the bulge direction from fork to merge, rad (pi crosses over or under the loop) */
+  twist: number;
+  /** S-bend sideways swing, m, and how many full waves */
+  weave: number;
+  waves: number;
+  /** tube radius in the middle of the branch as a share of its own (below 1 a neck, above a chamber) */
+  pinch: number;
+  /**
+   * How much the branch irons out the loop's bends and rolls (0 = follows the loop's frame exactly,
+   * 1 = averaged over a window about its bulge wide). Far out from a tight bend a branch must, or it folds.
+   */
+  smooth: number;
+}
+
+export const plainShape: BranchShape = { twist: 0, weave: 0, waves: 1, pinch: 1, smooth: 0 };
+
 export interface Branch {
   kind: RouteKind;
   /** main-track arc length where the branch leaves and rejoins the loop (s0 < s1; never across the start line) */
@@ -34,6 +60,10 @@ export interface Branch {
   /** direction it bulges off the loop (angle from right towards up) and how far, m */
   theta: number;
   amp: number;
+  /** how it runs (for labels; generated branches pick one, hand-made ones are `lane` unless shaped) */
+  style: BranchStyle;
+  /** its shape beyond the bulge */
+  shape: BranchShape;
 }
 
 export interface RouteParams {
@@ -101,31 +131,145 @@ function resample(fine: Vector3[], spacing: number): { pos: Vector3[]; s: number
   return { pos, s, length };
 }
 
-/** A random bulge for a branch of `kind`: which way off the loop, and how far. */
-function drawBulge(kind: RouteKind, R: number, rand: () => number): { theta: number; amp: number } {
-  const theta = kind === 'pit' ? (rand() < 0.5 ? 0 : Math.PI) : rand() * Math.PI * 2;
-  const rb = R * RADIUS[kind];
-  const amp =
-    kind === 'long' ? R * (3.5 + 1.5 * rand()) : kind === 'split' ? (R + rb) * 1.2 : kind === 'pit' ? R * 2.3 : R * 1.5 * rand();
-  return { theta, amp };
+/** Styles each kind may take. A pit lane stays a lane so it is easy to find. */
+export const KIND_STYLES: Record<RouteKind, readonly BranchStyle[]> = {
+  shortcut: ['lane', 'climb', 'dive', 'weave'],
+  hidden: ['lane', 'climb', 'dive', 'weave'],
+  long: ['lane', 'climb', 'dive', 'wide', 'cross', 'corkscrew', 'weave'],
+  split: ['lane', 'climb', 'dive', 'wide', 'weave'],
+  pit: ['lane'],
+};
+
+/**
+ * Shortest span (main-track metres) a branch of `kind` bulging `amp` m with `shape` needs to bend no
+ * tighter than `bend` m: each part of the shape (easing out, twisting round, weaving) adds curvature
+ * that falls with the span squared, so their squared spans add up.
+ */
+export function spanFor(kind: RouteKind, amp: number, sh: BranchShape, bend: number): number {
+  // easing out to the bulge: sin^2 for the long way and the cuts, a smoothstep plateau otherwise
+  const e = easeShare(kind, sh);
+  const ease = e ? (6 * amp * bend) / (e * e) : 2 * Math.PI ** 2 * amp * bend;
+  const twist = ((1.5 * sh.twist) / (1 - e)) ** 2 * amp * bend;
+  const weave = (2 * Math.PI * sh.waves) ** 2 * sh.weave * bend;
+  return Math.sqrt(ease + twist + weave);
 }
 
-/** Dense centreline of a branch of `kind` over main [s0, s0 + span], bulging `amp` m towards `theta`. */
-function shape(kind: RouteKind, t: Track, s0: number, span: number, theta: number, amp: number): Vector3[] {
+/**
+ * A style for a branch of `kind`, preferring ones this track doesn't have yet. A long way or a split
+ * runs as a plain lane only if `plain` (a corner cut is never quite a lane, so it may).
+ */
+export function pickStyle(kind: RouteKind, used: ReadonlySet<BranchStyle>, plain: boolean, rand: () => number): BranchStyle {
+  const all = KIND_STYLES[kind];
+  const cut = kind === 'shortcut' || kind === 'hidden';
+  const fancy = all.filter((x) => x !== 'lane' || cut);
+  if (fancy.length < 2) return 'lane';
+  const fresh = fancy.filter((x) => !used.has(x));
+  const pool = plain ? all : fresh.length ? fresh : fancy;
+  // the twisting styles need the most room and fit least often, so they get first go when on offer
+  const twisty = pool.filter((x) => x === 'cross' || x === 'corkscrew');
+  const from = twisty.length && rand() < 0.35 ? twisty : pool;
+  return from[Math.min(from.length - 1, Math.floor(rand() * from.length))];
+}
+
+/** Which way off the loop, how far, and the rest of the shape, for a branch of `kind` in `style`. */
+export function drawBulge(kind: RouteKind, style: BranchStyle, R: number, rand: () => number): { theta: number; amp: number; shape: BranchShape } {
+  const rb = R * RADIUS[kind];
+  // a plain lane follows the loop exactly; anything further out irons out its bends
+  const shape: BranchShape = { ...plainShape, smooth: style === 'lane' ? 0 : 1 };
+  const side = rand() < 0.5 ? 1 : -1;
+  // a little off straight up or down, so climbs and dives don't all look the same
+  const tilt = (rand() - 0.5) * 0.6;
+  let theta = kind === 'pit' ? (rand() < 0.5 ? 0 : Math.PI) : rand() * Math.PI * 2;
+  let amp =
+    kind === 'long' ? R * (3.5 + 1.5 * rand()) : kind === 'split' ? (R + rb) * 1.2 : kind === 'pit' ? R * 2.3 : R * 1.5 * rand();
+  const cut = kind === 'shortcut' || kind === 'hidden';
+  switch (style) {
+    case 'lane':
+      break;
+    case 'climb':
+    case 'dive':
+      theta = (style === 'climb' ? Math.PI / 2 : -Math.PI / 2) + tilt;
+      amp = cut ? R * (1.5 + 1.5 * rand()) : kind === 'split' ? (R + rb) * (1.6 + 0.4 * rand()) : Math.max(amp, (R + rb) * 1.6) * (1.3 + 0.4 * rand());
+      break;
+    case 'wide':
+      amp = kind === 'long' ? amp * (1.4 + 0.3 * rand()) : (R + rb) * (2.6 + 0.8 * rand());
+      break;
+    case 'cross':
+      // start beside the loop, swing over (or under) it, rejoin from the other side
+      theta = rand() < 0.5 ? 0 : Math.PI;
+      shape.twist = side * Math.PI;
+      amp = (R + rb) * (1.35 + 0.25 * rand());
+      break;
+    case 'corkscrew':
+      shape.twist = side * Math.PI * 2;
+      amp = (R + rb) * (1.15 + 0.15 * rand());
+      break;
+    case 'weave':
+      shape.weave = R * (cut ? 1.5 + rand() : 2 + 1.5 * rand());
+      shape.waves = kind === 'long' ? 2 : 1;
+      break;
+  }
+  // now and then a tight neck on a short way, or a wide chamber on a long one
+  if (kind !== 'pit' && rand() < 0.35) shape.pinch = cut ? 0.65 + 0.1 * rand() : 1.4 + 0.3 * rand();
+  return { theta, amp, shape };
+}
+
+/**
+ * Bulge direction (angle from right towards up) `u` of the way along a branch; with a flat-topped
+ * bulge easing over `e` of the span, it turns while mostly out at its distance.
+ */
+export const thetaAt = (theta: number, shape: BranchShape, u: number, e = 0) => theta + shape.twist * smooth((u - e / 2) / (1 - e));
+
+/** Share of the bulge `u` of the way along: rising and falling for the cuts and the long way, a flat top otherwise. */
+function envelope(kind: RouteKind, sh: BranchShape, u: number): number {
+  const e = easeShare(kind, sh);
+  return e ? plateau(u, e) : bulge(u);
+}
+/** The share of the span a flat-topped bulge eases over, or 0 for a rise and fall. A corkscrew holds its distance while it turns. */
+const easeShare = (kind: RouteKind, sh: BranchShape) =>
+  kind === 'pit' || (kind === 'long' && sh.twist) ? 0.3 : kind === 'split' ? 0.4 : 0;
+
+/** Running sums of vectors, so a window's mean is one subtraction. */
+function prefix(v: Vector3[]): Vector3[] {
+  const out = [new Vector3()];
+  for (const x of v) out.push(out[out.length - 1].clone().add(x));
+  return out;
+}
+const _wm = new Vector3();
+/** Mean over samples k-h..k+h, for a fractional half-width `h` (blends the two whole ones, so it grows smoothly). */
+function windowMean(sum: Vector3[], k: number, h: number, out: Vector3): Vector3 {
+  const lo = Math.floor(h);
+  const f = h - lo;
+  out.subVectors(sum[k + lo + 1], sum[k - lo]).divideScalar(2 * lo + 1);
+  if (f > 0) {
+    _wm.subVectors(sum[k + lo + 2], sum[k - lo - 1]).divideScalar(2 * lo + 3);
+    out.lerp(_wm, f);
+  }
+  return out;
+}
+
+/**
+ * Dense centreline of a branch of `kind` over main [s0, s0 + span], bulging `amp` m towards `theta`.
+ * Away from the mouths it follows a smoothed loop: offset far out along the loop's own frame, a tight
+ * bend or a quick roll of the loop would fold the branch, so both the line and the bulge direction
+ * are averaged over a window that grows with the bulge (and shrinks to nothing at the mouths).
+ */
+function shapePath(kind: RouteKind, t: Track, s0: number, span: number, theta: number, amp: number, sh: BranchShape): Vector3[] {
   const steps = Math.max(16, Math.ceil(span / 2));
+  const cut = kind === 'shortcut' || kind === 'hidden';
   const P0 = mainPoint(t, s0, new Vector3());
   const P1 = mainPoint(t, s0 + span, new Vector3());
   const T0 = t.tan[sampleIndex(t, s0)];
   const T1 = t.tan[sampleIndex(t, s0 + span)];
   const chord = P0.distanceTo(P1);
-  const out: Vector3[] = [];
-  const m = new Vector3();
+  const base: Vector3[] = [];
+  const rights: Vector3[] = [];
+  const ups: Vector3[] = [];
   for (let k = 0; k <= steps; k++) {
     const u = k / steps;
     const i = sampleIndex(t, s0 + u * span);
-    const dir = m.copy(t.right[i]).multiplyScalar(Math.cos(theta)).addScaledVector(t.up[i], Math.sin(theta));
     const p = new Vector3();
-    if (kind === 'shortcut' || kind === 'hidden') {
+    if (cut) {
       // cut the corner: a Hermite curve from fork to merge that leaves and arrives along the track
       const u2 = u * u;
       const u3 = u2 * u;
@@ -133,21 +277,60 @@ function shape(kind: RouteKind, t: Track, s0: number, span: number, theta: numbe
         .multiplyScalar(2 * u3 - 3 * u2 + 1)
         .addScaledVector(T0, (u3 - 2 * u2 + u) * chord)
         .addScaledVector(P1, -2 * u3 + 3 * u2)
-        .addScaledVector(T1, (u3 - u2) * chord)
-        .addScaledVector(dir, bulge(u) * amp);
-    } else {
-      const w = kind === 'long' ? bulge(u) : plateau(u, kind === 'pit' ? 0.3 : 0.4);
-      mainPoint(t, s0 + u * span, p).addScaledVector(dir, w * amp);
+        .addScaledVector(T1, (u3 - u2) * chord);
+    } else mainPoint(t, s0 + u * span, p);
+    base.push(p);
+    rights.push(t.right[i]);
+    ups.push(t.up[i]);
+  }
+  const sumP = prefix(base);
+  const sumR = prefix(rights);
+  const sumU = prefix(ups);
+  const reach = Math.max(1e-6, (sh.smooth * Math.min(span * 0.2, 1.5 * (amp + sh.weave) + t.radius * 2)) / (span / steps));
+  const out: Vector3[] = [];
+  const p = new Vector3();
+  const r = new Vector3();
+  const v = new Vector3();
+  for (let k = 0; k <= steps; k++) {
+    const u = k / steps;
+    const w = envelope(kind, sh, u);
+    // the window grows with the bulge, and never reaches past the mouths
+    // (eased off near the mouths rather than cut, so it never folds the line where it stops growing)
+    const h = Math.min(k, steps - k, reach * bulge(u) * smooth(k / (2 * reach)) * smooth((steps - k) / (2 * reach)));
+    if (cut) p.copy(base[k]);
+    else windowMean(sumP, k, h, p);
+    // the smoothed frame, squared up; the bulge turns within it
+    windowMean(sumR, k, h, r).normalize();
+    windowMean(sumU, k, h, v);
+    v.addScaledVector(r, -v.dot(r)).normalize();
+    const a = thetaAt(theta, sh, u, easeShare(kind, sh));
+    const o = p.clone().addScaledVector(r, w * amp * Math.cos(a)).addScaledVector(v, w * amp * Math.sin(a));
+    if (sh.weave) {
+      // swing across the bulge direction, easing in and out with it
+      const x = sh.weave * bulge(u) * Math.sin(2 * Math.PI * sh.waves * u);
+      o.addScaledVector(r, -x * Math.sin(a)).addScaledVector(v, x * Math.cos(a));
     }
-    out.push(p);
+    out.push(o);
   }
   return out;
 }
 
 /** Sampled branch with frames that start and end matching the main track's. */
-function buildBranch(kind: RouteKind, t: Track, s0: number, span: number, rand: () => number): Branch {
-  const { theta, amp } = drawBulge(kind, t.radius, rand);
-  return branchFrom(kind, t, s0, span, theta, amp);
+function buildBranch(kind: RouteKind, style: BranchStyle, t: Track, s0: number, span: number, bulged: ReturnType<typeof drawBulge>): Branch {
+  const { theta, amp, shape } = bulged;
+  const b = branchFrom(kind, t, s0, span, theta, amp, undefined, shape);
+  b.style = style;
+  return b;
+}
+
+/** A style name that fits a hand-made shape (for labels). */
+export function styleOf(theta: number, sh: BranchShape): BranchStyle {
+  const turns = Math.abs(sh.twist) / Math.PI;
+  if (turns >= 1.5) return 'corkscrew';
+  if (turns >= 0.5) return 'cross';
+  if (sh.weave) return 'weave';
+  const up = Math.sin(theta);
+  return up > 0.85 ? 'climb' : up < -0.85 ? 'dive' : 'lane';
 }
 
 /** Its own tube radius for a branch of `kind` on track `t` (or the one given). */
@@ -158,9 +341,19 @@ export const branchRadius = (kind: RouteKind, t: Track, radius?: number) => radi
  * like the loop, with frames matching it at both ends; `radius` overrides its kind's tube radius.
  * `open0`/`open1` are its whole length until `branchOpenings` finds where it leaves the main tube.
  */
-export function branchFrom(kind: RouteKind, t: Track, s0: number, span: number, theta: number, amp: number, radius?: number): Branch {
+export function branchFrom(
+  kind: RouteKind,
+  t: Track,
+  s0: number,
+  span: number,
+  theta: number,
+  amp: number,
+  radius?: number,
+  shape: Partial<BranchShape> = {},
+): Branch {
+  const sh: BranchShape = { ...plainShape, ...shape };
   const spacing = t.length / t.pos.length;
-  const { pos, s, length } = resample(shape(kind, t, s0, span, theta, amp), spacing);
+  const { pos, s, length } = resample(shapePath(kind, t, s0, span, theta, amp, sh), spacing);
   const n = pos.length;
   const i0 = sampleIndex(t, s0);
   const i1 = sampleIndex(t, s0 + span);
@@ -181,11 +374,15 @@ export function branchFrom(kind: RouteKind, t: Track, s0: number, span: number, 
   // the main tube's radius at the mouths, easing to the branch's own in the middle
   const R0 = radiusAtS(t, s0);
   const R1 = radiusAtS(t, s0 + span);
+  // a neck or chamber swells in over the middle third, so the mouths still match the loop
   const rad = s.map((d) => {
-    const base = R0 + (R1 - R0) * (d / length);
-    return base + (rb - base) * plateau(d / length, 0.25);
+    const u = d / length;
+    const base = R0 + (R1 - R0) * u;
+    const own = rb * (1 + (sh.pinch - 1) * plateau((u - 0.3) / 0.4, 0.4));
+    return base + (own - base) * plateau(u, 0.25);
   });
-  return { kind, s0, s1: s0 + span, pos, tan, up, right, s, length, rad, radius: rb, open0: 0, open1: length, save: 0, theta, amp };
+  const style = styleOf(theta, sh);
+  return { kind, s0, s1: s0 + span, pos, tan, up, right, s, length, rad, radius: rb, open0: 0, open1: length, save: 0, theta, amp, style, shape: sh };
 }
 
 /** Smallest radius of curvature along an open polyline. */
@@ -319,7 +516,11 @@ export function inBand(kind: RouteKind, save: number, p: Pick<RouteParams, 'save
  */
 export type RouteJudge = (track: Track, b: Branch) => number | null;
 
-const TRIES = 40;
+/** tries with a style, then tries as a plain lane (the shape that fits most often) */
+const TRIES = 64;
+const LANE_TRIES = 64;
+const STYLE_TRIES = 8;
+const PLACE_TRIES = 12;
 
 /**
  * The track with alternate routes added: a pit lane just before the start line (if asked for), then
@@ -337,11 +538,25 @@ export function addRoutes(track: Track, p: RouteParams, judge?: RouteJudge): Tra
   /** main-track intervals taken by forks (plus clearance) */
   const taken: [number, number][] = [];
   const free = (a: number, b: number) => a >= R * 6 && b <= L - R * 6 && taken.every(([x, y]) => b < x || a > y);
-  const place = (kind: RouteKind, pick: () => [number, number]): boolean => {
-    for (let k = 0; k < TRIES; k++) {
-      const [s0, span] = pick();
+  /** styles placed so far: later forks try the others first, falling back to a plain lane late on */
+  const used = new Set<BranchStyle>();
+  const place = (kind: RouteKind, pick: (need: number) => [number, number]): boolean => {
+    let style: BranchStyle = 'lane';
+    for (let k = 0; k < TRIES + LANE_TRIES; k++) {
+      // each style gets a few spots to fit before the next is tried, so the easy ones don't crowd out the rest
+      if (k >= TRIES) style = 'lane';
+      else if (k % STYLE_TRIES === 0) style = pickStyle(kind, used, k >= TRIES * 0.6, rand);
+      const bulged = drawBulge(kind, style, R, rand);
+      // a plain lane keeps the span it is dealt; a shaped one gets as much more as it needs to bend gently
+      const need = style === 'lane' ? 0 : Math.min(L * (style === 'corkscrew' ? 0.28 : 0.18), spanFor(kind, bulged.amp, bulged.shape, R * 4));
+      // a long span rarely lands in a gap at the first throw: throw again (cheap) before giving up the try
+      let [s0, span] = pick(need);
+      for (let j = 0; j < PLACE_TRIES && kind !== 'pit' && !free(s0 - R * 3, s0 + span + R * 3); j++) [s0, span] = pick(need);
       if (!free(s0 - R * 3, s0 + span + R * 3) && kind !== 'pit') continue;
-      const b = buildBranch(kind, track, s0, span, rand);
+      const b = buildBranch(kind, style, track, s0, span, bulged);
+      // a cut must be shorter than the loop it cuts, and the long way longer, whatever their shape
+      if ((kind === 'shortcut' || kind === 'hidden') && b.length >= span) continue;
+      if (kind === 'long' && b.length <= span) continue;
       if (!fits(track, b, branches)) continue;
       b.save = estimateSave(track, b);
       // the estimate is a cheap first cut; a judge flies the fork for the final word
@@ -352,6 +567,7 @@ export function addRoutes(track: Track, p: RouteParams, judge?: RouteJudge): Tra
         b.save = save;
       }
       branches.push(b);
+      used.add(style);
       taken.push([s0 - R * 3, s0 + span + R * 3]);
       return true;
     }
@@ -369,9 +585,11 @@ export function addRoutes(track: Track, p: RouteParams, judge?: RouteJudge): Tra
     // this fork's kind, or the next ones in the cycle if it doesn't fit anywhere
     for (let c = 0; c < 3; c++) {
       const kind = CYCLE[(start + f + c) % CYCLE.length];
-      const ok = place(kind, () => {
-        const span =
-          kind === 'shortcut' || kind === 'hidden' ? L * (0.07 + 0.13 * rand()) : kind === 'long' ? L * (0.08 + 0.06 * rand()) : R * (16 + 6 * rand());
+      const ok = place(kind, (need) => {
+        const span = Math.max(
+          need,
+          kind === 'shortcut' || kind === 'hidden' ? L * (0.07 + 0.13 * rand()) : kind === 'long' ? L * (0.08 + 0.06 * rand()) : R * (16 + 6 * rand()),
+        );
         return [R * 6 + rand() * Math.max(0, L - R * 12 - span), span];
       });
       if (ok) break;

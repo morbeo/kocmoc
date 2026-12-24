@@ -37,9 +37,12 @@ describe('generateScenery', () => {
   });
 
   it('floor sits below the track and ceiling above, a gap from the tube', () => {
-    const ys = track.pos.map((p) => p.y);
-    expect(sc.floorY).toBeCloseTo(Math.min(...ys) - track.radius - params.gap, 0);
-    expect(sc.ceilY).toBeCloseTo(Math.max(...ys) + track.radius + params.gap, 0);
+    // the loop's tube and every branch's, chambers included
+    const R = track.radius;
+    const lo = [...track.pos.map((p) => p.y - R), ...(track.branches ?? []).flatMap((b) => b.pos.map((p, i) => p.y - Math.max(R, b.rad[i])))];
+    const hi = [...track.pos.map((p) => p.y + R), ...(track.branches ?? []).flatMap((b) => b.pos.map((p, i) => p.y + Math.max(R, b.rad[i])))];
+    expect(sc.floorY).toBeCloseTo(Math.min(...lo) - params.gap, 0);
+    expect(sc.ceilY).toBeCloseTo(Math.max(...hi) + params.gap, 0);
     expect(generateScenery(track, { ...params, ground: 'none' }).floorY).toBeNull();
     expect(generateScenery(track, { ...params, ground: 'floor' }).ceilY).toBeNull();
   });

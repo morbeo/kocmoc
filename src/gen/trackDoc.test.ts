@@ -57,7 +57,9 @@ describe('bake and compile', () => {
       expect(b.radius).toBeCloseTo(want.radius, 1);
       expect(Math.abs(b.open0 - want.open0)).toBeLessThan(8);
     });
-    expect(c.track.checkpoints.map(Math.round)).toEqual(g.track.checkpoints.map(Math.round));
+    // a checkpoint pushed out of a fork follows its mouth, which the file keeps to ~0.5 m
+    c.track.checkpoints.forEach((s, k) => expect(Math.abs(s - g.track.checkpoints[k])).toBeLessThan(1));
+    expect(c.track.checkpoints.length).toBe(g.track.checkpoints.length);
     c.track.sections!.forEach((x, k) => {
       const want = g.track.sections![k];
       expect(x.kind).toBe(want.kind);
@@ -209,6 +211,33 @@ describe('parseTrackDoc', () => {
     expect(doc.hazards).toHaveLength(1);
     expect(doc.vars).toEqual({ 'render.track.color': '#ffffff', n: 3 });
     expect(doc.title).toHaveLength(LIMITS.title);
+  });
+
+  it("keeps a branch's shape: twist, weave, pinch and smoothing, clamped, and left out when plain", () => {
+    const base = { kind: TRACK_KIND, version: 1, points: [{ p: [0, 0, 0] }, { p: [800, 0, 0] }, { p: [800, 0, 800] }, { p: [0, 0, 800] }] };
+    const doc = parseTrackDoc({
+      ...base,
+      branches: [
+        { kind: 'long', from: [0, 0.2], to: [1, 0.8], theta: 0, amp: 120, twist: 3.14159, weave: 30.04, waves: 2, pinch: 1.5, smooth: 1 },
+        { kind: 'split', from: [2, 0.2], to: [2, 0.8], theta: 1, amp: 90, twist: 99, weave: -5, pinch: 0.01, smooth: 9 },
+        { kind: 'split', from: [3, 0.2], to: [3, 0.8], theta: 1, amp: 90, twist: 0, pinch: 1 },
+      ],
+    })!;
+    const [a, b, c] = doc.branches!;
+    expect(a).toMatchObject({ twist: 3.142, weave: 30, waves: 2, pinch: 1.5, smooth: 1 });
+    // out-of-range values are dropped, not stretched to fit
+    expect(b.twist).toBeUndefined();
+    expect(b.weave).toBeUndefined();
+    expect(b.pinch).toBeUndefined();
+    expect(b.smooth).toBeUndefined();
+    expect(c).toEqual({ kind: 'split', from: [3, 0.2], to: [3, 0.8], theta: 1, amp: 90 });
+    // compiled, the branch carries the shape, and bakes back to the same file
+    const t = compileTrack(doc).track;
+    expect(t.branches![0].shape).toEqual({ twist: 3.142, weave: 30, waves: 2, pinch: 1.5, smooth: 1 });
+    expect(t.branches![0].style).toBe('cross');
+    const again = bakeTrack({ track: t, seed: 1 });
+    expect(again.branches![0]).toMatchObject({ twist: 3.142, weave: 30, waves: 2, pinch: 1.5, smooth: 1 });
+    expect(again.branches![2].twist).toBeUndefined();
   });
 
   it('round-trips through its own text', () => {
